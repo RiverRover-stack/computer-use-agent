@@ -1,0 +1,35 @@
+[project]
+name = "scogoai-cua-assignment"
+version = "0.1.0"
+description = "Add your description here"
+readme = "README.md"
+authors = [
+    { name = "kaustubh639", email = "172198183+RiverRover-stack@users.noreply.github.com" }
+]
+requires-python = ">=3.11"
+dependencies = [
+    "deepgram-sdk>=7.24.0",
+    "httpx>=0.29.0",
+    "matplotlib>=3.11.2",
+    "mss>=10.2.0",
+    "numpy>=2.4.6",
+    "openai>=3.76.1",
+    "opencv-python>=5.1.0.95",
+    "pillow>=13.0.0",
+    "pydantic>=2.14.4",
+    "pynput>=1.8.2",
+    "python-dotenv>=1.2.4",
+    "rich>=15.0.0",
+    "sounddevice>=0.5.6",
+    "websockets>=17.4",
+]
+
+[project.scripts]
+scogoai-cua-assignment = "scogoai_cua_assignment:main"
+
+[build-system]
+requires = ["uv_build>=0.14.0,<0.15.0"]
+build-backend = "uv_build"
+
+[tool.uv.build-backend]
+module-name = "cua"

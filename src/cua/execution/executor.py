@@ -1,0 +1,136 @@
+from __future__ import annotations
+
+import asyncio
+import time
+from collections.abc import Callable
+
+from pynput.keyboard import Controller as KeyboardController
+from pynput.mouse import Button
+from pynput.mouse import Controller as MouseController
+
+from cua.config import SETTINGS
+from cua.inference.engine import ActionCommand
+from cua.state import IntentState, LatestFrameSlot
+
+
+class ActionExecutor:
+    """Validates epoch_id + frame TTL before scaling [0, 1000] coords and acting."""
+
+    def __init__(
+        self,
+        actions_queue: asyncio.Queue[ActionCommand],
+        intent_state: IntentState,
+        frame_slot: LatestFrameSlot,
+        action_ttl_ms: int = SETTINGS.action_ttl_ms,
+        on_result: Callable[[dict], None] | None = None,
+    ) -> None:
+        self.actions_queue = actions_queue
+        self.intent_state = intent_state
+        self.frame_slot = frame_slot
+        self.action_ttl_ms = action_ttl_ms
+        self.on_result = on_result
+
+        self._mouse = MouseController()
+        self._keyboard = KeyboardController()
+
+        self.executed_count = 0
+        self.stale_epoch_aborted = 0
+        self.stale_ttl_aborted = 0
+
+    async def run(self, stop_event: asyncio.Event) -> None:
+        while not stop_event.is_set():
+            get_task = asyncio.create_task(self.actions_queue.get())
+            stop_task = asyncio.create_task(stop_event.wait())
+            _done, pending = await asyncio.wait(
+                {get_task, stop_task}, return_when=asyncio.FIRST_COMPLETED
+            )
+            for p in pending:
+                p.cancel()
+            for p in pending:
+                try:
+                    await p
+                except (asyncio.CancelledError, Exception):
+                    pass
+
+            if stop_event.is_set():
+                break
+
+            cmd = get_task.result()
+            self._process(cmd)
+
+    def _process(self, cmd: ActionCommand) -> None:
+        t_exec_start = time.perf_counter()
+        frame_age_ms = (t_exec_start - cmd.frame_captured_at) * 1000.0
+        stale_reason = ""
+
+        if cmd.epoch_id != self.intent_state.epoch_id:
+            stale_reason = "epoch_mismatch"
+            self.stale_epoch_aborted += 1
+        elif frame_age_ms > self.action_ttl_ms:
+            stale_reason = "ttl_exceeded"
+            self.stale_ttl_aborted += 1
+
+        if stale_reason:
+            print(
+                f"    [STALE_DROP:{stale_reason}] epoch={cmd.epoch_id} "
+                f"(curr={self.intent_state.epoch_id}) | frame_age={frame_age_ms:.0f}ms"
+            )
+        else:
+            self._act(cmd)
+            self.executed_count += 1
+
+        t_done = time.perf_counter()
+        result = {
+            "epoch_id": cmd.epoch_id,
+            "intent": cmd.intent_text,
+            "action": cmd.action.model_dump(exclude_none=True),
+            "t_capture_ms": 0.0,  # backgrounded inside observe()
+            "t_encode_ms": round(cmd.t_encode_ms, 1),
+            "t_stt_ms": round(cmd.t_stt_ms, 1),
+            "t_ttft_ms": round(cmd.t_ttft_ms, 1),
+            "t_first_cmd_ms": round(cmd.t_first_cmd_ms, 1),
+            "t_exec_ms": round((t_done - t_exec_start) * 1000.0, 2),
+            "t_total_ms": round((t_done - cmd.intent_ready_at) * 1000.0, 1),
+            "frame_age_ms": round(frame_age_ms, 1),
+            "payload_kb": round(cmd.payload_kb, 1),
+            "parse_ok": True,
+            "stale_aborted": bool(stale_reason),
+            "stale_reason": stale_reason,
+            "is_first_cmd": cmd.is_first_cmd,
+            "raw_output": cmd.raw_line,
+        }
+        if self.on_result:
+            self.on_result(result)
+
+    def _act(self, cmd: ActionCommand) -> None:
+        act = cmd.action
+        mon = self.frame_slot.monitor
+        if act.action in ("click", "double_click", "right_click") and mon:
+            sx, sy = act.to_screen_coords(
+                mon["left"], mon["top"], mon["width"], mon["height"]
+            )
+            if SETTINGS.dry_run:
+                print(
+                    f"    [DRY_RUN] epoch={cmd.epoch_id} {act.action} "
+                    f"norm=({act.x}, {act.y}) -> screen=({sx}, {sy})"
+                )
+            else:
+                self._mouse.position = (sx, sy)
+                if act.action == "click":
+                    self._mouse.click(Button.left, 1)
+                elif act.action == "double_click":
+                    self._mouse.click(Button.left, 2)
+                elif act.action == "right_click":
+                    self._mouse.click(Button.right, 1)
+        elif act.action == "type" and act.text:
+            if SETTINGS.dry_run:
+                print(f"    [DRY_RUN] epoch={cmd.epoch_id} type {act.text!r}")
+            else:
+                self._keyboard.type(act.text)
+        elif act.action == "scroll" and act.dy is not None:
+            if SETTINGS.dry_run:
+                print(f"    [DRY_RUN] epoch={cmd.epoch_id} scroll dy={act.dy}")
+            else:
+                self._mouse.scroll(0, act.dy)
+        else:
+            print(f"    [DRY_RUN={SETTINGS.dry_run}] epoch={cmd.epoch_id} {act.model_dump(exclude_none=True)}")
