@@ -38,7 +38,7 @@ class ActionCommand:
     frame_captured_at: float
     intent_ready_at: float
     t_encode_ms: float
-    t_stt_ms: float
+    t_stt_ms: float | None
     t_ttft_ms: float
     t_first_cmd_ms: float
     payload_kb: float

@@ -95,6 +95,30 @@ class DeepgramListener:
     async def _recv_loop(self, ws, stop_event: asyncio.Event) -> None:
         final_parts: list[str] = []
         last_interim_at: float | None = None
+        last_interim_text: str = ""
+        last_emitted_key: tuple[int, str, bool, bool] | None = None
+
+        def _emit(
+            text: str,
+            is_final: bool,
+            speech_final: bool,
+            tail_ms: float = 0.0,
+            source: str = "",
+        ) -> None:
+            nonlocal last_emitted_key
+            key = (self.intent_state.epoch_id, text, is_final, speech_final)
+            if not speech_final and key == last_emitted_key:
+                return
+            last_emitted_key = key
+            snap = self.intent_state.update_transcript(
+                text,
+                is_final=is_final,
+                speech_final=speech_final,
+                stt_tail_ms=tail_ms,
+                trigger_source=source,
+            )
+            if self.on_event:
+                self.on_event(snap)
 
         async for raw_msg in ws:
             if stop_event.is_set():
@@ -115,12 +139,11 @@ class DeepgramListener:
                         if last_interim_at is not None
                         else 0.0
                     )
+                    final_parts.clear()
                     last_interim_at = None
-                    snap = self.intent_state.update_transcript(
-                        full_text, is_final=True, speech_final=True, stt_tail_ms=tail_ms
-                    )
-                    if self.on_event:
-                        self.on_event(snap)
+                    last_interim_text = ""
+                    last_emitted_key = None
+                    _emit(full_text, True, True, tail_ms, source="utterance_end")
                 continue
 
             if msg_type != "Results":
@@ -134,7 +157,9 @@ class DeepgramListener:
             if transcript:
                 if is_final:
                     final_parts.append(transcript)
-                else:
+                elif transcript != last_interim_text:
+                    # Only update tail timer when actual new interim text arrives
+                    last_interim_text = transcript
                     last_interim_at = time.perf_counter()
 
             combined = " ".join(final_parts + ([transcript] if transcript and not is_final else [])).strip()
@@ -146,14 +171,8 @@ class DeepgramListener:
                 )
                 final_parts.clear()
                 last_interim_at = None
-                snap = self.intent_state.update_transcript(
-                    combined, is_final=True, speech_final=True, stt_tail_ms=tail_ms
-                )
-                if self.on_event:
-                    self.on_event(snap)
+                last_interim_text = ""
+                last_emitted_key = None
+                _emit(combined, True, True, tail_ms, source="speech_final")
             elif combined:
-                snap = self.intent_state.update_transcript(
-                    combined, is_final=is_final, speech_final=False
-                )
-                if self.on_event:
-                    self.on_event(snap)
+                _emit(combined, is_final=is_final, speech_final=False)

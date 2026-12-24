@@ -45,7 +45,10 @@ async def run_agent() -> None:
 
     def _on_intent(snap: IntentSnapshot) -> None:
         if snap.speech_final:
-            print(f"[epoch={snap.epoch_id}] FINAL: {snap.text} (stt_tail={snap.stt_tail_ms:.0f}ms)")
+            tail = f"{snap.stt_tail_ms:.0f}ms" if snap.stt_tail_ms is not None else "N/A"
+            tag = "SKIP_FILLER" if snap.ignored_filler else "FINAL"
+            src = f", src={snap.trigger_source}" if snap.trigger_source else ""
+            print(f"[epoch={snap.epoch_id}] {tag}: {snap.text} (stt_tail={tail}{src})")
 
     def _on_result(res: dict) -> None:
         exp.log_trial(res)

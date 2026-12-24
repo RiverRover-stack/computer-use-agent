@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import re
 import threading
 import time
 from dataclasses import dataclass, field
@@ -91,6 +92,16 @@ class LatestFrameSlot:
             }
 
 
+FILLER_UTTERANCES = {
+    "ok", "okay", "yeah", "yep", "yes", "no", "uh", "um", "hmm", "hm",
+    "ah", "oh", "right", "fine", "alright",
+}
+
+def is_filler_utterance(text: str) -> bool:
+    cleaned = re.sub(r"[^a-z0-9\s]", "", text.lower()).strip()
+    cleaned = re.sub(r"\s+", " ", cleaned)
+    return (not cleaned) or (cleaned in FILLER_UTTERANCES)
+
 @dataclass
 class IntentSnapshot:
     epoch_id: int
@@ -99,6 +110,8 @@ class IntentSnapshot:
     speech_final: bool
     updated_at: float
     stt_tail_ms: float = 0.0
+    trigger_source: str = ""
+    ignored_filler: bool = False
 
 
 class IntentState:
@@ -123,11 +136,12 @@ class IntentState:
         return self.epoch_id
 
     def update_transcript(
-        self, text: str, is_final: bool, speech_final: bool, stt_tail_ms: float = 0.0
+        self, text: str, is_final: bool, speech_final: bool, stt_tail_ms: float = 0.0, trigger_source: str = ""
     ) -> IntentSnapshot:
         if not self.is_speaking and text:
             self.on_speech_started()
 
+        filler = bool(speech_final and text and is_filler_utterance(text))
         snap = IntentSnapshot(
             epoch_id=self.epoch_id,
             text=text,
@@ -135,6 +149,8 @@ class IntentState:
             speech_final=speech_final,
             updated_at=time.perf_counter(),
             stt_tail_ms=stt_tail_ms,
+            trigger_source=trigger_source,
+            ignored_filler=filler,
         )
         self.current = snap
 

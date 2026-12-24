@@ -12,6 +12,8 @@ from cua.config import SETTINGS
 from cua.inference.engine import ActionCommand
 from cua.state import IntentState, LatestFrameSlot
 
+MAX_SCROLL_STEP = 10
+
 
 class ActionExecutor:
     """Validates epoch_id + frame TTL before scaling [0, 1000] coords and acting."""
@@ -86,7 +88,7 @@ class ActionExecutor:
             "action": cmd.action.model_dump(exclude_none=True),
             "t_capture_ms": 0.0,  # backgrounded inside observe()
             "t_encode_ms": round(cmd.t_encode_ms, 1),
-            "t_stt_ms": round(cmd.t_stt_ms, 1),
+            "t_stt_ms": round(cmd.t_stt_ms, 1) if cmd.t_stt_ms is not None else None,
             "t_ttft_ms": round(cmd.t_ttft_ms, 1),
             "t_first_cmd_ms": round(cmd.t_first_cmd_ms, 1),
             "t_exec_ms": round((t_done - t_exec_start) * 1000.0, 2),
@@ -128,9 +130,12 @@ class ActionExecutor:
             else:
                 self._keyboard.type(act.text)
         elif act.action == "scroll" and act.dy is not None:
+            safe_dy = max(-MAX_SCROLL_STEP, min(MAX_SCROLL_STEP, act.dy))
+            if safe_dy != act.dy:
+                print(f"    [CLAMP] epoch={cmd.epoch_id} scroll dy={act.dy} -> {safe_dy}")
             if SETTINGS.dry_run:
-                print(f"    [DRY_RUN] epoch={cmd.epoch_id} scroll dy={act.dy}")
+                print(f"    [DRY_RUN] epoch={cmd.epoch_id} scroll dy={safe_dy}")
             else:
-                self._mouse.scroll(0, act.dy)
+                self._mouse.scroll(0, safe_dy)
         else:
             print(f"    [DRY_RUN={SETTINGS.dry_run}] epoch={cmd.epoch_id} {act.model_dump(exclude_none=True)}")
