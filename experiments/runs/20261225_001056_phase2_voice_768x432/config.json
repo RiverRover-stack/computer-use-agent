@@ -1,0 +1,22 @@
+{
+  "run_id": "20261225_001056_phase2_voice_768x432",
+  "name": "phase2_voice_768x432",
+  "timestamp": "2026-12-25T00:10:56",
+  "git_commit": "284cd68",
+  "host_os": "Windows 10",
+  "python": "3.11.18",
+  "notes": "Phase 2 live 4-loop agent with Deepgram Nova-3, mss, epoch+TTL guard.",
+  "config": {
+    "arch": "concurrent_4loop",
+    "model": "mlx-community/Qwen3-VL-4B-Instruct-4bit",
+    "vlm_mode": "remote",
+    "resolution": "768x432",
+    "jpeg_q": 70,
+    "target_fps": 30,
+    "diff_threshold": 2.0,
+    "action_ttl_ms": 1500,
+    "staleness": "epoch+ttl",
+    "voice_trigger": "speech_final",
+    "dry_run": true
+  }
+}
