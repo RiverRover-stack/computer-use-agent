@@ -163,7 +163,6 @@ scogoai-cua-assignment/
 1. **Clone the repository**
    ```powershell
    git clone <your-repo-url>
-   cd scogoai-cua-assignment
    ```
 
 2. **Install dependencies with `uv`**
