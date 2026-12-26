@@ -30,11 +30,15 @@ class DeepgramListener:
     def _build_url(self) -> str:
         params = {
             "model": SETTINGS.deepgram_model,
+            "language": SETTINGS.dg_language,
             "encoding": "linear16",
             "sample_rate": str(SETTINGS.dg_sample_rate),
             "channels": "1",
             "interim_results": "true",
             "punctuate": "true",
+            "smart_format": str(SETTINGS.dg_smart_format).lower(),
+            "numerals": str(SETTINGS.dg_numerals).lower(),
+            "no_delay": str(SETTINGS.dg_no_delay).lower(),
             "vad_events": "true",
             "endpointing": str(SETTINGS.dg_endpointing_ms),
             "utterance_end_ms": "1000",
@@ -127,13 +131,13 @@ class DeepgramListener:
             msg_type = msg.get("type")
 
             if msg_type == "SpeechStarted":
-                self.intent_state.on_speech_started()
+                # Raw VAD fires on keyboard clicks/room noise; defer epoch bump
+                # and barge-in to update_transcript() when real words arrive.
                 continue
 
             if msg_type == "UtteranceEnd":
                 if final_parts:
                     full_text = " ".join(final_parts).strip()
-                    final_parts.clear()
                     tail_ms = (
                         (time.perf_counter() - last_interim_at) * 1000.0
                         if last_interim_at is not None
@@ -173,6 +177,8 @@ class DeepgramListener:
                 last_interim_at = None
                 last_interim_text = ""
                 last_emitted_key = None
+                if not combined:
+                    continue
                 _emit(combined, True, True, tail_ms, source="speech_final")
             elif combined:
                 _emit(combined, is_final=is_final, speech_final=False)

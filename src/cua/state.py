@@ -62,6 +62,10 @@ class LatestFrameSlot:
         self.avg_grab_ms: float = 0.0
         self.avg_diff_ms: float = 0.0
 
+    def refresh_latest(self, snap: FrameSnapshot) -> None:
+        with self._lock:
+            self._latest = snap
+
     def update(self, snapshot: FrameSnapshot, changed: bool) -> None:
         with self._lock:
             if self._latest is not None and self._latest.frame_id > self._consumed_id:
@@ -97,10 +101,22 @@ FILLER_UTTERANCES = {
     "ah", "oh", "right", "fine", "alright",
 }
 
-def is_filler_utterance(text: str) -> bool:
+INTERRUPT_UTTERANCES = {"no", "stop", "wait", "cancel", "abort", "pause"}
+
+
+def _clean_utterance(text: str) -> str:
     cleaned = re.sub(r"[^a-z0-9\s]", "", text.lower()).strip()
-    cleaned = re.sub(r"\s+", " ", cleaned)
+    return re.sub(r"\s+", " ", cleaned)
+
+
+def is_filler_utterance(text: str) -> bool:
+    cleaned = _clean_utterance(text)
     return (not cleaned) or (cleaned in FILLER_UTTERANCES)
+
+
+def is_barge_in_text(text: str) -> bool:
+    cleaned = _clean_utterance(text)
+    return bool(cleaned) and ((cleaned not in FILLER_UTTERANCES) or (cleaned in INTERRUPT_UTTERANCES))
 
 @dataclass
 class IntentSnapshot:
@@ -130,16 +146,18 @@ class IntentState:
         if not self.is_speaking:
             self.is_speaking = True
             self.epoch_id += 1
-            if self.inference_active:
-                self.barge_in_count += 1
-                self.on_barge_in.set()
         return self.epoch_id
 
     def update_transcript(
         self, text: str, is_final: bool, speech_final: bool, stt_tail_ms: float = 0.0, trigger_source: str = ""
     ) -> IntentSnapshot:
-        if not self.is_speaking and text:
+        barge_in_worthy = is_barge_in_text(text)
+        if not self.is_speaking and barge_in_worthy:
             self.on_speech_started()
+
+        if self.inference_active and barge_in_worthy and not self.on_barge_in.is_set():
+            self.barge_in_count += 1
+            self.on_barge_in.set()
 
         filler = bool(speech_final and text and is_filler_utterance(text))
         snap = IntentSnapshot(
@@ -156,6 +174,6 @@ class IntentState:
 
         if speech_final:
             self.is_speaking = False
-            if text:
+            if text and not filler:
                 self.on_change.set()
         return snap

@@ -4,6 +4,8 @@ import asyncio
 import time
 from collections.abc import Callable
 
+import cv2
+import numpy as np
 from pynput.keyboard import Controller as KeyboardController
 from pynput.mouse import Button
 from pynput.mouse import Controller as MouseController
@@ -38,6 +40,7 @@ class ActionExecutor:
         self.executed_count = 0
         self.stale_epoch_aborted = 0
         self.stale_ttl_aborted = 0
+        self.stale_visual_aborted = 0
 
     async def run(self, stop_event: asyncio.Event) -> None:
         while not stop_event.is_set():
@@ -64,6 +67,7 @@ class ActionExecutor:
         t_exec_start = time.perf_counter()
         frame_age_ms = (t_exec_start - cmd.frame_captured_at) * 1000.0
         stale_reason = ""
+        patch_mae: float | None = None
 
         if cmd.epoch_id != self.intent_state.epoch_id:
             stale_reason = "epoch_mismatch"
@@ -72,10 +76,32 @@ class ActionExecutor:
             stale_reason = "ttl_exceeded"
             self.stale_ttl_aborted += 1
 
+        if (
+            not stale_reason
+            and SETTINGS.enable_patch_guard
+            and cmd.frame_bgr is not None
+            and cmd.action.action in ("click", "double_click", "right_click")
+            and cmd.action.x is not None
+            and cmd.action.y is not None
+        ):
+            latest = self.frame_slot.get_latest(mark_consumed=False)
+            if latest is not None and latest.frame_id != cmd.frame_id:
+                patch_mae = self._patch_mae(
+                    cmd.frame_bgr,
+                    latest.frame_bgr,
+                    cmd.action.x,
+                    cmd.action.y,
+                    SETTINGS.patch_size,
+                )
+                if patch_mae > SETTINGS.patch_mae_threshold:
+                    stale_reason = "visual_shift"
+                    self.stale_visual_aborted += 1
+
         if stale_reason:
+            mae_str = f" | patch_mae={patch_mae:.1f}" if patch_mae is not None else ""
             print(
                 f"    [STALE_DROP:{stale_reason}] epoch={cmd.epoch_id} "
-                f"(curr={self.intent_state.epoch_id}) | frame_age={frame_age_ms:.0f}ms"
+                f"(curr={self.intent_state.epoch_id}) | frame_age={frame_age_ms:.0f}ms{mae_str}"
             )
         else:
             self._act(cmd)
@@ -95,6 +121,7 @@ class ActionExecutor:
             "t_total_ms": round((t_done - cmd.intent_ready_at) * 1000.0, 1),
             "frame_age_ms": round(frame_age_ms, 1),
             "payload_kb": round(cmd.payload_kb, 1),
+            "patch_mae": round(patch_mae, 2) if patch_mae is not None else None,
             "parse_ok": True,
             "stale_aborted": bool(stale_reason),
             "stale_reason": stale_reason,
@@ -139,3 +166,26 @@ class ActionExecutor:
                 self._mouse.scroll(0, safe_dy)
         else:
             print(f"    [DRY_RUN={SETTINGS.dry_run}] epoch={cmd.epoch_id} {act.model_dump(exclude_none=True)}")
+
+    def _patch_mae(
+        self,
+        old_bgr: np.ndarray,
+        new_bgr: np.ndarray,
+        norm_x: float,
+        norm_y: float,
+        patch_size: int,
+    ) -> float:
+        """Compute Mean Absolute Error on a patch_size x patch_size square around (norm_x, norm_y)."""
+        h, w = old_bgr.shape[:2]
+        cx = round((norm_x / 1000.0) * (w - 1))
+        cy = round((norm_y / 1000.0) * (h - 1))
+        half = patch_size // 2
+
+        x0 = max(0, min(w - patch_size, cx - half))
+        y0 = max(0, min(h - patch_size, cy - half))
+        x1 = min(w, x0 + patch_size)
+        y1 = min(h, y0 + patch_size)
+
+        old_patch = cv2.cvtColor(old_bgr[y0:y1, x0:x1], cv2.COLOR_BGR2GRAY)
+        new_patch = cv2.cvtColor(new_bgr[y0:y1, x0:x1], cv2.COLOR_BGR2GRAY)
+        return float(np.mean(cv2.absdiff(old_patch, new_patch)))

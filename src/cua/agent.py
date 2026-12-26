@@ -11,6 +11,7 @@ from cua.config import SETTINGS
 from cua.execution.executor import ActionExecutor
 from cua.inference.engine import ActionCommand, InferenceEngine, check_vlm_ready
 from cua.perception.observer import ScreenObserver
+from cua.perception.uia import LatestUIContext, UIAutomationObserver
 from cua.state import IntentSnapshot, IntentState, LatestFrameSlot
 
 
@@ -38,6 +39,8 @@ async def run_agent() -> None:
             "action_ttl_ms": SETTINGS.action_ttl_ms,
             "staleness": "epoch+ttl",
             "voice_trigger": "speech_final",
+            "enable_uia": SETTINGS.enable_uia,
+            "uia_max_elements": SETTINGS.uia_max_elements,
             "dry_run": SETTINGS.dry_run,
         },
         notes="Phase 2 live 4-loop agent with Deepgram Nova-3, mss, epoch+TTL guard.",
@@ -56,12 +59,14 @@ async def run_agent() -> None:
             f"[epoch={res['epoch_id']}] enc={res['t_encode_ms']}ms | "
             f"TTFT={res['t_ttft_ms']}ms | 1st_cmd={res['t_first_cmd_ms']}ms | "
             f"total={res['t_total_ms']}ms | frame_age={res['frame_age_ms']}ms | "
-            f"stale={res['stale_aborted']}"
+            f"mae={res.get('patch_mae')} | stale={res['stale_aborted']}"
         )
 
     observer = ScreenObserver(frame_slot, loop=loop)
+    ui_context = LatestUIContext()
+    uia_observer = UIAutomationObserver(frame_slot, ui_context) if SETTINGS.enable_uia else None
     listener = DeepgramListener(intent_state, on_event=_on_intent)
-    engine = InferenceEngine(frame_slot, intent_state, actions_queue)
+    engine = InferenceEngine(frame_slot, intent_state, actions_queue, ui_context=ui_context)
     executor = ActionExecutor(actions_queue, intent_state, frame_slot, on_result=_on_result)
 
     def _kill() -> None:
@@ -71,10 +76,12 @@ async def run_agent() -> None:
     hotkeys = keyboard.GlobalHotKeys({"<ctrl>+<shift>+k": _kill})
     hotkeys.start()
     observer.start()
+    if uia_observer is not None:
+        uia_observer.start()
 
     print(
         f"Started 4-loop agent (mode={SETTINGS.vlm_mode}, res={SETTINGS.capture_width}x{SETTINGS.capture_height}, "
-        f"dry_run={SETTINGS.dry_run}, TTL={SETTINGS.action_ttl_ms}ms)."
+        f"dry_run={SETTINGS.dry_run}, TTL={SETTINGS.action_ttl_ms}ms, uia={SETTINGS.enable_uia})."
     )
     print("Waiting for first frame + VLM warmup...")
     while frame_slot.get_latest() is None:
@@ -99,19 +106,24 @@ async def run_agent() -> None:
         await asyncio.gather(*tasks, return_exceptions=True)
         with contextlib.suppress(Exception):
             hotkeys.stop()
+        if uia_observer is not None:
+            uia_observer.stop()
         observer.stop()
         await engine.close()
 
         summary = exp.finalize()
         print("\n--- Run Stats ---")
         print("Observer:", frame_slot.stats())
+        if uia_observer is not None:
+            print("UIA:", ui_context.stats())
         print(
             f"Infer: started={engine.inferences_started} cancelled={engine.inferences_cancelled} "
             f"parse_errors={engine.parse_errors}"
         )
         print(
             f"Execute: ok={executor.executed_count} "
-            f"stale_epoch={executor.stale_epoch_aborted} stale_ttl={executor.stale_ttl_aborted}"
+            f"stale_epoch={executor.stale_epoch_aborted} stale_ttl={executor.stale_ttl_aborted} "
+            f"stale_visual={executor.stale_visual_aborted}"
         )
         print(f"Saved run to: {exp.run_dir}")
         if "t_total_ms" in summary["metrics"]:

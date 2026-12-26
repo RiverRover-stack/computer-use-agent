@@ -9,6 +9,7 @@ authors = [
 requires-python = ">=3.11"
 dependencies = [
     "deepgram-sdk>=7.24.0",
+    "dxcam>=0.3.0",
     "httpx>=0.29.0",
     "matplotlib>=3.11.2",
     "mss>=10.2.0",
@@ -16,6 +17,7 @@ dependencies = [
     "openai>=3.76.1",
     "opencv-python>=5.1.0.95",
     "pillow>=13.0.0",
+    "pyautogui>=0.9.54",
     "pydantic>=2.14.4",
     "pynput>=1.8.2",
     "python-dotenv>=1.2.4",

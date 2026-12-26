@@ -4,15 +4,18 @@ import asyncio
 import contextlib
 import inspect
 import json
+import re
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
 
 import httpx
+import numpy as np
 from openai import AsyncOpenAI
 
 from cua.baseline import SYSTEM_PROMPT
 from cua.config import SETTINGS
+from cua.perception.uia import LatestUIContext
 from cua.state import IntentSnapshot, IntentState, LatestFrameSlot
 from cua.types import Action
 
@@ -44,6 +47,7 @@ class ActionCommand:
     payload_kb: float
     raw_line: str
     is_first_cmd: bool
+    frame_bgr: np.ndarray | None = None
 
 
 class NDJSONStreamParser:
@@ -70,6 +74,33 @@ class NDJSONStreamParser:
         return []
 
 
+def _clean_and_repair_json(raw_line: str) -> str | None:
+    """Extract JSON object from a streamed line and repair common Qwen3-VL-4B syntax drift."""
+    line = raw_line.strip()
+    if not line or line.startswith("```"):
+        return None
+
+    start = line.find("{")
+    end = line.rfind("}")
+    if start == -1 or end == -1 or end <= start:
+        return None
+    line = line[start : end + 1]
+
+    # Fix tuple drift: {"action":"click","x":376, 288} -> {"action":"click","x":376,"y":288}
+    line = re.sub(
+        r'("x"\s*:\s*-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*([,}])',
+        r'\1,"y":\2\3',
+        line,
+    )
+    # Fix stray quote after numeric x/y: "x":225","y":122 -> "x":225,"y":122
+    line = re.sub(
+        r'("(?:x|y|dy|dx)"\s*:\s*-?\d+(?:\.\d+)?)"(\s*[,}])',
+        r"\1\2",
+        line,
+    )
+    return line
+
+
 class InferenceEngine:
     """Event-gated VLM inference loop with persistent HTTP client and barge-in cancel."""
 
@@ -79,11 +110,13 @@ class InferenceEngine:
         intent_state: IntentState,
         actions_queue: asyncio.Queue[ActionCommand],
         on_parse_error: Callable[[IntentSnapshot, str, float, float, float], None] | None = None,
+        ui_context: LatestUIContext | None = None,
     ) -> None:
         self.frame_slot = frame_slot
         self.intent_state = intent_state
         self.actions_queue = actions_queue
         self.on_parse_error = on_parse_error
+        self.ui_context = ui_context
 
         self.mode = SETTINGS.vlm_mode.lower()
         self._client: AsyncOpenAI | None = None
@@ -176,6 +209,15 @@ class InferenceEngine:
             return
 
         assert self._client is not None
+        user_text = f"User intent: {intent_text}"
+        if self.ui_context is not None and SETTINGS.enable_uia:
+            hint, matched = self.ui_context.format_hint(intent_text, SETTINGS.uia_max_elements)
+            if hint:
+                user_text = f"{hint}\n\n{user_text}"
+                if matched:
+                    top = ", ".join(f"{el.name}@[{el.x},{el.y}]" for el in matched[:3])
+                    print(f"    [UIA_HINT] matched: {top}")
+
         stream = None
         try:
             stream = await self._client.chat.completions.create(
@@ -188,7 +230,7 @@ class InferenceEngine:
                     {
                         "role": "user",
                         "content": [
-                            {"type": "text", "text": f"User intent: {intent_text}"},
+                            {"type": "text", "text": user_text},
                             {
                                 "type": "image_url",
                                 "image_url": {"url": f"data:image/jpeg;base64,{b64_img}"},
@@ -229,12 +271,15 @@ class InferenceEngine:
             nonlocal emitted_count
             if not emit_actions:
                 return
+            repaired = _clean_and_repair_json(line)
+            if repaired is None:
+                return
             t_cmd_ms = (time.perf_counter() - t_start) * 1000.0
             try:
-                action = Action.model_validate(json.loads(line))
+                action = Action.model_validate(json.loads(repaired))
             except Exception as exc:
                 self.parse_errors += 1
-                print(f"    [PARSE_ERR] {exc} | line={line!r}")
+                print(f"    [PARSE_ERR] {exc} | line={line!r} | repaired={repaired!r}")
                 if self.on_parse_error and emitted_count == 0:
                     self.on_parse_error(intent, line, enc_ms, ttft_ms or t_cmd_ms, t_cmd_ms)
                 return
@@ -253,6 +298,7 @@ class InferenceEngine:
                 payload_kb=payload_kb,
                 raw_line=line,
                 is_first_cmd=(emitted_count == 0),
+                frame_bgr=frame.frame_bgr,
             )
             emitted_count += 1
             await self.actions_queue.put(cmd)

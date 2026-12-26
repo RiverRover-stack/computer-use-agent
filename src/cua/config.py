@@ -23,6 +23,10 @@ class Settings:
 
     deepgram_api_key: str = os.getenv("DEEPGRAM_API_KEY", "")
     deepgram_model: str = os.getenv("DEEPGRAM_MODEL", "nova-3")
+    dg_language: str = os.getenv("DG_LANGUAGE", "en-US")
+    dg_smart_format: bool = os.getenv("DG_SMART_FORMAT", "true").lower() in ("1", "true", "yes")
+    dg_numerals: bool = os.getenv("DG_NUMERALS", "true").lower() in ("1", "true", "yes")
+    dg_no_delay: bool = os.getenv("DG_NO_DELAY", "true").lower() in ("1", "true", "yes")
     dg_endpointing_ms: int = int(os.getenv("DG_ENDPOINTING_MS", "300"))
     dg_sample_rate: int = int(os.getenv("DG_SAMPLE_RATE", "16000"))
 
@@ -30,5 +34,14 @@ class Settings:
 
     action_ttl_ms: int = int(os.getenv("ACTION_TTL_MS", "1500"))
 
+    enable_patch_guard: bool = os.getenv("ENABLE_PATCH_GUARD", "true").lower() in ("1", "true", "yes")
+    patch_size: int = int(os.getenv("PATCH_SIZE", "64"))
+    patch_mae_threshold: float = float(os.getenv("PATCH_MAE_THRESHOLD", "12.0"))
+
+    capture_backend: str = os.getenv("CAPTURE_BACKEND", "mss").lower()
+
+    enable_uia: bool = os.getenv("ENABLE_UIA", "true").lower() in ("1", "true", "yes")
+    uia_max_elements: int = int(os.getenv("UIA_MAX_ELEMENTS", "5"))
+    uia_poll_interval_s: float = float(os.getenv("UIA_POLL_INTERVAL_S", "0.75"))
 
 SETTINGS = Settings()
